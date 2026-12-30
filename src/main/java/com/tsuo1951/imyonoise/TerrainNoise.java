@@ -37,9 +37,136 @@ public final class TerrainNoise {
             new java.util.concurrent.atomic.LongAccumulator(Long::max, 0);
 
     private TerrainNoise() {}
+    private static final LongAdder SCALAR = new LongAdder();
+    private static final LongAdder RANGES = new LongAdder();
+    private static final LongAdder BINARY = new LongAdder();
+    private static final LongAdder SELECTED = new LongAdder();
+    private static final ThreadLocal<Scratch> BRANCH = ThreadLocal.withInitial(Scratch::new);
+
+    private static final class Scratch {
+        final Selection inside = new Selection();
+        final Selection outside = new Selection();
+        boolean busy;
+    }
+
+    // NoiseChunk reuses one mutable context. Copy coordinates immediately, never retain it.
+    private static final class Selection implements DensityFunction.ContextProvider, DensityFunction.FunctionContext {
+        private int[] coords = new int[0];
+        private double[] values = new double[0];
+        private int count, cursor;
+
+        void reset(int capacity) {
+            count = 0;
+            if (coords.length < capacity * 4) coords = new int[capacity * 4];
+        }
+
+        void add(int index, DensityFunction.FunctionContext ctx) {
+            int pos = count++ * 4;
+            coords[pos] = index;
+            coords[pos + 1] = ctx.blockX();
+            coords[pos + 2] = ctx.blockY();
+            coords[pos + 3] = ctx.blockZ();
+        }
+
+        @Override public int blockX() { return coords[cursor + 1]; }
+        @Override public int blockY() { return coords[cursor + 2]; }
+        @Override public int blockZ() { return coords[cursor + 3]; }
+        @Override public DensityFunction.FunctionContext forIndex(int i) {
+            cursor = i * 4;
+            return this;
+        }
+        @Override public void fillAllDirectly(double[] out, DensityFunction fn) {
+            for (int i = 0; i < count; i++) out[i] = fn.compute(forIndex(i));
+        }
+
+        void scatter(double[] out, DensityFunction fn, DensityFunctions.Ap2 op) {
+            if (count == 0) return;
+            SELECTED.add(count);
+            if (values.length != count) values = new double[count];
+            if (count == 1) values[0] = fn.compute(forIndex(0));
+            else fn.fillArray(values, this);
+            for (int i = 0; i < count; i++) {
+                int at = coords[i * 4];
+                double value = values[i];
+                out[at] = op == null ? value : switch (op.type()) {
+                    case MIN -> Math.min(out[at], value);
+                    case MAX -> Math.max(out[at], value);
+                    case MUL -> out[at] * value;
+                    default -> throw new IllegalStateException("Unexpected binary operation");
+                };
+            }
+        }
+    }
+
+    private record Branch(DensityFunction node) implements DensityFunction {
+        @Override public double compute(FunctionContext ctx) { return node.compute(ctx); }
+        @Override public DensityFunction mapAll(Visitor visitor) { return node.mapAll(visitor); }
+        @Override public double minValue() { return node.minValue(); }
+        @Override public double maxValue() { return node.maxValue(); }
+        @Override public KeyDispatchDataCodec<? extends DensityFunction> codec() { return node.codec(); }
+
+        @Override public void fillArray(double[] out, ContextProvider provider) {
+            if (!enabled || out.length < 2 || out.length > 4096 || !VANILLA_PROVIDER.get(provider.getClass())) {
+                node.fillArray(out, provider);
+                return;
+            }
+            Scratch s = BRANCH.get();
+            if (s.busy) {
+                node.fillArray(out, provider);
+                return;
+            }
+            // Nested input nodes can finish their own batches before we borrow scratch.
+            if (node instanceof DensityFunctions.RangeChoice r) r.input().fillArray(out, provider);
+            else ((DensityFunctions.Ap2) node).argument1().fillArray(out, provider);
+            s.busy = true;
+            try {
+                s.inside.reset(out.length);
+                if (node instanceof DensityFunctions.RangeChoice r) {
+                    RANGES.increment();
+                    s.outside.reset(out.length);
+                    for (int i = 0; i < out.length; i++) {
+                        boolean in = out[i] >= r.minInclusive() && out[i] < r.maxExclusive();
+                        DensityFunction fn = in ? r.whenInRange() : r.whenOutOfRange();
+                        FunctionContext ctx = provider.forIndex(i);
+                        if (fn instanceof BatchedNoise) (in ? s.inside : s.outside).add(i, ctx);
+                        else out[i] = fn.compute(ctx);
+                    }
+                    s.inside.scatter(out, r.whenInRange(), null);
+                    s.outside.scatter(out, r.whenOutOfRange(), null);
+                } else {
+                    BINARY.increment();
+                    DensityFunctions.Ap2 op = (DensityFunctions.Ap2) node;
+                    DensityFunction right = op.argument2();
+                    for (int i = 0; i < out.length; i++) {
+                        double left = out[i];
+                        switch (op.type()) {
+                            case MIN -> { if (left < right.minValue()) continue; }
+                            case MAX -> { if (left > right.maxValue()) continue; }
+                            case MUL -> { if (left == 0.0) { out[i] = 0.0; continue; } }
+                            default -> throw new IllegalStateException("Unexpected binary operation");
+                        }
+                        s.inside.add(i, provider.forIndex(i));
+                    }
+                    s.inside.scatter(out, right, op);
+                }
+            } finally {
+                s.busy = false;
+            }
+        }
+    }
+
 
     public static DensityFunction wrap(DensityFunction resolved) {
-        if (!enabled || !(resolved instanceof DensityFunctions.Noise noise)) return resolved;
+        if (!enabled) return resolved;
+        if (resolved instanceof DensityFunctions.RangeChoice r
+                && (r.whenInRange() instanceof BatchedNoise || r.whenOutOfRange() instanceof BatchedNoise)) {
+            return new Branch(r);
+        }
+        if (resolved instanceof DensityFunctions.Ap2 a && a.argument2() instanceof BatchedNoise
+                && a.type() != DensityFunctions.TwoArgumentSimpleFunction.Type.ADD) {
+            return new Branch(a);
+        }
+        if (!(resolved instanceof DensityFunctions.Noise noise)) return resolved;
         WRAPPED.increment();
         return new BatchedNoise(noise);
     }
@@ -49,7 +176,7 @@ public final class TerrainNoise {
         @Override public void fillArray(double[] out, ContextProvider provider) {
             if (!TerrainNoise.fill(node, out, provider)) node.fillArray(out, provider);
         }
-        @Override public double compute(FunctionContext ctx) { return node.compute(ctx); }
+        @Override public double compute(FunctionContext ctx) { SCALAR.increment(); return node.compute(ctx); }
         @Override public DensityFunction mapAll(Visitor visitor) { return node.mapAll(visitor); }
         @Override public double minValue() { return node.minValue(); }
         @Override public double maxValue() { return node.maxValue(); }
@@ -81,7 +208,9 @@ public final class TerrainNoise {
                 + " | nós: " + WRAPPED.sum() + " | chamadas: " + CALLS.sum()
                 + " | tamanhos: " + (MIN.get() == Long.MAX_VALUE ? "-" : MIN.get() + ".." + MAX.get())
                 + "\nRecusas por tamanho: " + SIZE.sum() + " | provedor: " + PROVIDER.sum()
-                + " | sampler: " + UNSUPPORTED.sum() + " | reentrada: " + BUSY.sum();
+                + " | sampler: " + UNSUPPORTED.sum() + " | reentrada: " + BUSY.sum()
+                + "\ncompute: " + SCALAR.sum() + " | RangeChoice: " + RANGES.sum()
+                + " | MIN/MAX/MUL: " + BINARY.sum() + " | selecionados: " + SELECTED.sum();
     }
 
     static void disable(Throwable error) {
@@ -102,7 +231,7 @@ public final class TerrainNoise {
         if (!enabled) return false;
         if (out.length < 2 || out.length > 4096) return reject(SIZE);
         // Only vanilla cell and slice providers have the traversal contract used below.
-        if (!VANILLA_PROVIDER.get(provider.getClass())) return reject(PROVIDER);
+        if (!(provider instanceof Selection) && !VANILLA_PROVIDER.get(provider.getClass())) return reject(PROVIDER);
         NormalNoise normal = node.noise().noise();
         if (normal == null || normal.getClass() != NormalNoise.class) return reject(UNSUPPORTED);
         Workspace w = LOCAL.get();
