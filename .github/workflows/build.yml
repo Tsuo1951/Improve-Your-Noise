@@ -36,3 +36,4 @@ jobs:
             build/libs/*.jar
             !build/libs/*-unobfuscated.jar
           if-no-files-found: error
+          retention-days: 1
