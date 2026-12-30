@@ -29,8 +29,8 @@ minecraft {
     // Setting the below flag will cause ForgeGradle to look for META-INF/accesstransformer.cfg
     // Alternatively, provide it a file(<path>) or files(<paths>) for explicitly declared files. If you use any
     // explicitly declared access transformers, all transformers must be also declared in the mods.toml
-    accessTransformer = file('src/main/resources/META-INF/accesstransformer.cfg')
-
+    useDefaultAccessTransformer()
+    
     runs {
         configureEach {
             workingDir.convention layout.projectDirectory.dir('run')
