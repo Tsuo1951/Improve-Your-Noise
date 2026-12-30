@@ -23,7 +23,38 @@ public final class TerrainNoise {
     private static volatile String state = "aguardando validação";
     private static volatile boolean enabled;
 
+    public interface Installed {}
+
+    private static final LongAdder WRAPPED = new LongAdder();
+    private static final LongAdder CALLS = new LongAdder();
+    private static final LongAdder SIZE = new LongAdder();
+    private static final LongAdder PROVIDER = new LongAdder();
+    private static final LongAdder UNSUPPORTED = new LongAdder();
+    private static final LongAdder BUSY = new LongAdder();
+    private static final java.util.concurrent.atomic.LongAccumulator MIN =
+            new java.util.concurrent.atomic.LongAccumulator(Long::min, Long.MAX_VALUE);
+    private static final java.util.concurrent.atomic.LongAccumulator MAX =
+            new java.util.concurrent.atomic.LongAccumulator(Long::max, 0);
+
     private TerrainNoise() {}
+
+    public static DensityFunction wrap(DensityFunction resolved) {
+        if (!enabled || !(resolved instanceof DensityFunctions.Noise noise)) return resolved;
+        WRAPPED.increment();
+        return new BatchedNoise(noise);
+    }
+
+    // Runtime only. Delegate scalar operations and future graph remapping to vanilla.
+    private record BatchedNoise(DensityFunctions.Noise node) implements DensityFunction {
+        @Override public void fillArray(double[] out, ContextProvider provider) {
+            if (!TerrainNoise.fill(node, out, provider)) node.fillArray(out, provider);
+        }
+        @Override public double compute(FunctionContext ctx) { return node.compute(ctx); }
+        @Override public DensityFunction mapAll(Visitor visitor) { return node.mapAll(visitor); }
+        @Override public double minValue() { return node.minValue(); }
+        @Override public double maxValue() { return node.maxValue(); }
+        @Override public KeyDispatchDataCodec<? extends DensityFunction> codec() { return node.codec(); }
+    }
 
     static void initialize() {
         if (!Boolean.parseBoolean(System.getProperty("imyonoise.worldgen", "true"))) {
@@ -45,7 +76,12 @@ public final class TerrainNoise {
 
     static String status() {
         return "IYN | " + state + " | lotes nativos: " + BATCHES.sum()
-                + " | pontos: " + POINTS.sum() + " | conferidos no terreno: " + CHECKED.sum();
+                + " | pontos: " + POINTS.sum() + " | conferidos no terreno: " + CHECKED.sum()
+                + "\nMixin NoiseChunk: " + (Installed.class.isAssignableFrom(NoiseChunk.class) ? "OK" : "ausente")
+                + " | nós: " + WRAPPED.sum() + " | chamadas: " + CALLS.sum()
+                + " | tamanhos: " + (MIN.get() == Long.MAX_VALUE ? "-" : MIN.get() + ".." + MAX.get())
+                + "\nRecusas por tamanho: " + SIZE.sum() + " | provedor: " + PROVIDER.sum()
+                + " | sampler: " + UNSUPPORTED.sum() + " | reentrada: " + BUSY.sum();
     }
 
     static void disable(Throwable error) {
@@ -54,14 +90,23 @@ public final class TerrainNoise {
         LogUtils.getLogger().error("IYN disabled native terrain sampling", error);
     }
 
+    private static boolean reject(LongAdder counter) {
+        counter.increment();
+        return false;
+    }
+
     public static boolean fill(DensityFunctions.Noise node, double[] out, DensityFunction.ContextProvider provider) {
-        if (!enabled || out.length < 16 || out.length > 4096) return false;
+        CALLS.increment();
+        MIN.accumulate(out.length);
+        MAX.accumulate(out.length);
+        if (!enabled) return false;
+        if (out.length < 2 || out.length > 4096) return reject(SIZE);
         // Only vanilla cell and slice providers have the traversal contract used below.
-        if (!VANILLA_PROVIDER.get(provider.getClass())) return false;
+        if (!VANILLA_PROVIDER.get(provider.getClass())) return reject(PROVIDER);
         NormalNoise normal = node.noise().noise();
-        if (normal == null || normal.getClass() != NormalNoise.class) return false;
+        if (normal == null || normal.getClass() != NormalNoise.class) return reject(UNSUPPORTED);
         Workspace w = LOCAL.get();
-        if (w.node != null) return false;
+        if (w.node != null) return reject(BUSY);
         Entry entry;
         try {
             entry = w.samplers.computeIfAbsent(normal, Entry::new);
@@ -69,7 +114,7 @@ public final class TerrainNoise {
             disable(error);
             return false;
         }
-        if (entry.stack == null) return false;
+        if (entry.stack == null) return reject(UNSUPPORTED);
         w.prepare(node, out.length, VERIFY_ALL || !entry.checked);
         try {
             // Traverse exactly once, including the provider's interpolation counter updates.

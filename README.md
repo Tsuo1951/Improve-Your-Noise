@@ -2,7 +2,7 @@
 
 Forge 1.20.1 (47.4.32) • Java 17 • Android ARM64 • Rust JNI
 
-## 0.1.0-alpha.3 — experimental terrain sampling
+## 0.1.0-alpha.4 — experimental terrain sampling
 
 Run **Build IYN** manually in GitHub Actions, extract the artifact and install
 the production JAR in place of the previous version. Test on a disposable world
@@ -35,8 +35,8 @@ JNI error disables native terrain sampling for the session. If a batch fails,
 its Java values are retained or recalculated from the captured coordinates.
 These checks cannot prove equivalence for all inputs or mod combinations.
 
-The mixin handles only DensityFunctions.Noise.fillArray for vanilla NoiseChunk
-cell/slice providers with 16–4096 samples and supported NormalNoise instances.
+The NoiseChunk.wrapNew mixin wraps resolved Noise nodes for vanilla NoiseChunk
+cell/slice providers with 2–4096 samples and supported NormalNoise instances.
 Individual compute calls, shifted noise, blended noise and other paths stay
 unchanged. The vanilla provider still controls traversal and interpolation state.
 Sampler snapshots are weakly cached per worker. One JNI call processes both
