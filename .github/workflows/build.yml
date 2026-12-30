@@ -22,6 +22,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Rust for Android ARM64
+        run: |
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --locked
+
       - name: Build
         run: |
           chmod +x gradlew
