@@ -25,10 +25,7 @@ minecraft {
     // Declare which mappings to use
     mappings channel: mapping_channel, version: minecraft_version
 
-    // Access Transformer files may now be automatically detected, or explicitly declared.
-    // Setting the below flag will cause ForgeGradle to look for META-INF/accesstransformer.cfg
-    // Alternatively, provide it a file(<path>) or files(<paths>) for explicitly declared files. If you use any
-    // explicitly declared access transformers, all transformers must be also declared in the mods.toml
+    // ForgeGradle 7 applies ATs using official (development) names.
     useDefaultAccessTransformer()
     
     runs {
@@ -130,6 +127,8 @@ renamer.mappings.from minecraft.dependency.toSrgFile
 
 // Creates a task named 'renameJar'
 renamer.classes(tasks.named('jar', Jar)) {
+    // Forge 1.20.1 requires SRG names in the production JAR's AT.
+    accessTransformers = true
     // This artifact will be remapped according to the provided mappings file
     // Setting the classifier to '' will attach no extra details to the file name.
     // e.g. 'examplemod-1.0.jar'
