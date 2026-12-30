@@ -76,11 +76,16 @@ dependencies {
 
 }
 
-// This block of code expands all declared replace properties in the specified resource targets.
-// A missing property will result in an error. Properties are expanded using ${} Groovy notation.
-// When "copyIdeResources" is enabled, this will also run before the game launches in IDE environments.
-// See https://docs.gradle.org/current/dsl/org.gradle.language.jvm.tasks.ProcessResources.html
+def cargoBuild = tasks.register('cargoBuild', Exec) {
+    workingDir = file('rust')
+    commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', 'build', '--release'
+}
 tasks.named('processResources', ProcessResources) {
+    dependsOn cargoBuild
+        from('rust/target/aarch64-linux-android/release/libiyn.so') {
+        into 'natives/android-aarch64'
+    }
+    
     var replaceProperties = [
             minecraft_version: minecraft_version, minecraft_version_range: minecraft_version_range,
             forge_version: forge_version, forge_version_range: forge_version_range,
