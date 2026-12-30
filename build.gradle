@@ -11,8 +11,8 @@ plugins {
 }
 
 version = '1.0'
-group = 'com.example'
-base.archivesName = 'examplemod'
+group = 'com.tsuo1951'
+base.archivesName = 'imyonoise'
 
 // Mojang ships Java 17 to end users in 1.18+, so your mod should target Java 17.
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
@@ -65,16 +65,15 @@ repositories {
     minecraft.mavenizer(it)
     maven fg.forgeMaven
     maven fg.minecraftLibsMaven
-    // Needed for JEI
-    // maven { url = 'https://maven.blamejared.com/' }
 }
 
 dependencies {
-    // Minecraft/Forge itself
+    
+    // Minecraft and Forge
     implementation minecraft.dependency("net.minecraftforge:forge:$minecraft_version-$forge_version")
-    // A 3rd party mod, which needs to be deobfuscated from SRG names to the mappings we're using
-    // implementation renamer.dependency('mezz.jei:jei-1.20.1-forge:15.20.0.129')
-    // annotationProcessor 'org.spongepowered:mixin:0.8.7:processor'
+
+    // Mixins
+    annotationProcessor 'org.spongepowered:mixin:0.8.7:processor'
 }
 
 // This block of code expands all declared replace properties in the specified resource targets.
@@ -123,10 +122,10 @@ tasks.named('jar', Jar) {
 renamer.mappings.from minecraft.dependency.toSrgFile
 
 // If you are choosing to use mixins, you must give Renamer the additional information for it to handle the refmaps.
-//renamer.enableMixinRefmaps {
-//    config "${mod_id}.mixins.json"
-//    refMap "${mod_id}.refmap.json"
-//}
+renamer.enableMixinRefmaps {
+    config "${mod_id}.mixins.json"
+    refMap = "${mod_id}.refmap.json"
+}
 
 // Creates a task named 'renameJar'
 renamer.classes(tasks.named('jar', Jar)) {
