@@ -16,6 +16,9 @@ public final class NativeBridge {
     static native int sampleBatch(byte[] permutation, double xo, double yo, double zo,
                                   double[] xyz, double[] result, boolean neon);
 
+    static native int octaveBatch(byte[] tables, double[] parameters, int split, double factor,
+                                  double[] xyz, double[] result, boolean neon);
+
     private static boolean load() {
         String arch = System.getProperty("os.arch", "");
         if (!arch.equals("aarch64") && !arch.equals("arm64")) return false;

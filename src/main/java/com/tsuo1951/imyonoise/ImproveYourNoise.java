@@ -13,5 +13,6 @@ public final class ImproveYourNoise {
     public ImproveYourNoise() {
         MinecraftForge.EVENT_BUS.addListener(NoiseBenchmark::register);
         LOGGER.info("Improve Your Noise: native backend available = {}", NativeBridge.isAvailable());
+        TerrainNoise.initialize();
     }
 }

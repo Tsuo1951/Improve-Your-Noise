@@ -12,6 +12,7 @@ import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.synth.ImprovedNoise;
+import net.minecraft.world.level.levelgen.synth.NormalNoise;
 import net.minecraftforge.event.RegisterCommandsEvent;
 
 final class NoiseBenchmark {
@@ -23,6 +24,10 @@ final class NoiseBenchmark {
     static void register(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("iyn")
                 .requires(source -> source.hasPermission(2))
+                .then(Commands.literal("status").executes(ctx -> {
+                    ctx.getSource().sendSuccess(() -> Component.literal(TerrainNoise.status()), false);
+                    return 1;
+                }))
                 .then(Commands.literal("benchmark").executes(ctx -> start(ctx.getSource()))));
     }
 
@@ -43,7 +48,7 @@ final class NoiseBenchmark {
                 server.execute(() -> report.forEach(line ->
                         source.sendSuccess(() -> Component.literal(line), false)));
             } catch (RuntimeException | LinkageError error) {
-                LogUtils.getLogger().error("IYN benchmark failed", error);
+                TerrainNoise.disable(error);
                 server.execute(() -> source.sendFailure(Component.literal(
                         "IYN: falha no benchmark. Veja latest.log.")));
             } finally {
@@ -52,7 +57,7 @@ final class NoiseBenchmark {
         }, "IYN benchmark");
         worker.setDaemon(true);
         worker.start();
-        source.sendSuccess(() -> Component.literal("IYN: verificando precisão e medindo ImprovedNoise..."), false);
+        source.sendSuccess(() -> Component.literal("IYN: verificando precisão e medindo ImprovedNoise e NormalNoise..."), false);
         return 1;
     }
 
@@ -61,11 +66,19 @@ final class NoiseBenchmark {
     private static final class Batch {
         private final ImprovedNoise vanilla;
         private final byte[] permutation;
+        private final NormalNoise normal;
+        private final Octaves octaves;
         private final double[] xyz;
         private final double[] result;
         private final int size;
 
         Batch(long seed, int count, boolean edges) {
+            this(seed, count, edges, null);
+        }
+
+        Batch(long seed, int count, boolean edges, NormalNoise normal) {
+            this.normal = normal;
+            octaves = normal == null ? null : new Octaves(normal);
             vanilla = new ImprovedNoise(RandomSource.create(seed));
             permutation = vanilla.p.clone();
             size = count;
@@ -95,8 +108,12 @@ final class NoiseBenchmark {
         void sample(Backend backend) {
             if (backend == Backend.JAVA) {
                 for (int i = 0; i < size; i++) {
-                    result[i] = vanilla.noise(xyz[i], xyz[size + i], xyz[2 * size + i]);
+                    result[i] = normal == null
+                            ? vanilla.noise(xyz[i], xyz[size + i], xyz[2 * size + i])
+                            : normal.getValue(xyz[i], xyz[size + i], xyz[2 * size + i]);
                 }
+            } else if (octaves != null) {
+                octaves.sample(xyz, result, backend == Backend.NEON);
             } else {
                 int written = NativeBridge.sampleBatch(permutation, vanilla.xo, vanilla.yo,
                         vanilla.zo, xyz, result, backend == Backend.NEON);
@@ -177,11 +194,24 @@ final class NoiseBenchmark {
         }
         report.add("IYN | " + checked + " pontos | divergências em bits: Rust " + errors[1] + ", NEON " + errors[2]);
         if (errors[1] != 0 || errors[2] != 0) {
+            TerrainNoise.disable(new IllegalStateException("ImprovedNoise verification failed"));
             report.add("Medição cancelada. Veja o primeiro erro de cada versão no latest.log.");
             return report;
         }
-        report.add("Mediana de 9 rodadas de 65536 pontos com JNI. M/s = milhões de pontos/s em ordem Java, Rust, NEON.");
+        int comparisons = OctaveCheck.verify();
+        var normal = OctaveCheck.sampler(1951);
+        Batch[] multi = {new Batch(1951, 64, false, normal), new Batch(1951, 128, false, normal)};
+        for (Batch batch : multi) batch.verify(1951, errors);
+        if (errors[1] != 0 || errors[2] != 0) {
+            TerrainNoise.disable(new IllegalStateException("NormalNoise verification failed"));
+            report.add("NormalNoise divergente. Medição cancelada. Veja latest.log.");
+            return report;
+        }
+        report.add("PerlinNoise e NormalNoise | " + comparisons + " comparações bit a bit OK");
+        report.add("ImprovedNoise | Mediana de 9 rodadas de 65536 pontos com JNI. M/s = milhões de pontos/s em ordem Java, Rust, NEON.");
         for (Batch batch : workloads) report.add(batch.measure());
+        report.add("NormalNoise | 2 x 4 oitavas ativas, mesmos critérios");
+        for (Batch batch : multi) report.add(batch.measure());
         return report;
     }
 }
