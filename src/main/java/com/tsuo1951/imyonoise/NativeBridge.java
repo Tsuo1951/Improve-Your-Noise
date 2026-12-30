@@ -12,6 +12,10 @@ public final class NativeBridge {
     public static boolean isAvailable() { return AVAILABLE; }
     private static native int ping();
 
+    // Three consecutive planes of X, Y and Z. Native methods never retain Java arrays.
+    static native int sampleBatch(byte[] permutation, double xo, double yo, double zo,
+                                  double[] xyz, double[] result, boolean neon);
+
     private static boolean load() {
         String arch = System.getProperty("os.arch", "");
         if (!arch.equals("aarch64") && !arch.equals("arm64")) return false;

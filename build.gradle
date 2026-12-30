@@ -29,7 +29,7 @@ minecraft {
     // Setting the below flag will cause ForgeGradle to look for META-INF/accesstransformer.cfg
     // Alternatively, provide it a file(<path>) or files(<paths>) for explicitly declared files. If you use any
     // explicitly declared access transformers, all transformers must be also declared in the mods.toml
-    // accessTransformer = true
+    accessTransformer = true
 
     runs {
         configureEach {
@@ -82,7 +82,7 @@ def cargoBuild = tasks.register('cargoBuild', Exec) {
 }
 tasks.named('processResources', ProcessResources) {
     dependsOn cargoBuild
-        from('rust/target/aarch64-linux-android/release/libiyn.so') {
+    from('rust/target/aarch64-linux-android/release/libiyn.so') {
         into 'natives/android-aarch64'
     }
     
@@ -167,4 +167,4 @@ tasks.withType(JavaCompile).configureEach {
 // IntelliJ no longer downloads javadocs and sources by default, this tells Gradle to force IntelliJ to do it.
 idea.module { downloadJavadoc = downloadSources = true }
 
- tasks.named('build') { dependsOn tasks.named('renameJar') }
+tasks.named('build') { dependsOn tasks.named('renameJar') }
